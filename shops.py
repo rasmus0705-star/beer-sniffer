@@ -14,7 +14,13 @@ import ast
 import importlib
 import os
 
-DISABLED_SHOPS = {"Beermatch"}
+DISABLED_SHOPS = {
+    "A Good Case",
+    "Beermatch",
+    "Beershoppen",
+    "Drikbeer",
+    "Øltanken",
+}
 
 
 def discover_shops(scraper_dir=None):

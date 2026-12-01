@@ -242,6 +242,10 @@ def build_beer_list_from_db(db):
 
         description = re.sub(r"\bBeermatch\s+Notes\b", "", beer.description or "",
                              flags=re.IGNORECASE).strip()
+        description = re.sub(
+            r"\s*Beershoppen beskriver tilsvarende[^.<]*(?:\.)?", "", description,
+            flags=re.IGNORECASE,
+        ).strip()
 
         norm = normalize_for_matching(beer.name)
         fp = style_fingerprint(beer.name)
