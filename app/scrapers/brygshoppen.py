@@ -1,165 +1,143 @@
-import requests
-import time
+"""Scraper for Brygshoppen's approved daily BeerSniffer CSV feed."""
+
+import csv
+import io
 import re
+
+import requests
+
 from app.utils.detect_type import detect_type
 from app.utils.slugify import is_valid_brewery
-from app.utils.slugify import is_valid_brewery
-from app.utils.description import clean_description
-from app.utils.shopify import shopify_pages
 
 SHOP_NAME = "Brygshoppen"
-SHOP_PLATFORM = "shopify"
+SHOP_PLATFORM = "feed"
 SHOP_URL = "https://brygshoppen.dk"
 SHOP_SHIPPING = None
 
-
-
-HEADERS = {
-    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
-    "Accept": "application/json",
-    "Accept-Language": "da-DK,da;q=0.9,en;q=0.8",
+FEED_URL = (
+    "https://script.google.com/macros/s/"
+    "AKfycbx_b_U3qdIQ0lTTHv2AQcGpi4SuGFvvtEnO7oVhTy-2pi0DcL9rAwWbbh-jAyR3x3QP-w/exec"
+    "?feed=beersniffer"
+)
+FEED_HEADERS = {
+    "User-Agent": "BeerSniffer/1.0 (+https://beersniffer.dk)",
+    "Accept": "text/csv,text/plain;q=0.9,*/*;q=0.8",
+}
+REQUIRED_COLUMNS = {
+    "id", "title", "brewery", "type", "best_before", "price",
+    "regular_price", "currency", "availability", "link", "image",
 }
 
 
-def scrape_brygshoppen():
-    items = []
-    page = 1
+def _number(value):
+    value = (value or "").strip().replace(" ", "")
+    if not value:
+        return None
+    # Feed prices use decimal dots, but accept Danish decimal commas as well.
+    if "," in value and "." not in value:
+        value = value.replace(",", ".")
+    else:
+        value = value.replace(",", "")
+    try:
+        return float(value)
+    except ValueError:
+        return None
 
-    allowed_types = {
-        '', 'Quadrupel', 'Frugtøl', 'Gose', 'Tripel', 'Strong Ale', 'Stout',
-        'Kölsch', 'Brown Ale', 'Hvedeøl - Witte', 'Strong Dark Ale', 'Pastry',
-        'Pastry Sour', 'Golden Ale', 'Bock', 'Dark Ale', 'Lambic', 'Barley Wine',
-        'Blonde Ale', 'Belgian Blonde', 'Sour / Berliner Weisse', 'Winter Ale',
-        'Lager', 'Scotch Ale', 'Saison - Farmhouse Ale', 'Dubbel', 'Pastry Stout',
-        'Pale Ale', 'Pilsner', 'Blond', 'India Pale Ale (IPA)', 'Imperial Stout',
-        'Flanders Red Ale', 'Sour', 'Porter - Stout'
+
+def _in_stock(value):
+    return (value or "").strip().casefold() in {
+        "in_stock", "in stock", "available", "true", "1", "ja",
     }
 
-    skip_keywords = [
-        "glas", "glass", "krus", "opener", "trøje", "t-shirt",
-        "cap", "hat", "gave", "gavekort", "merchandise", "sodavand",
-        "juice", "spiritus", "whisky", "gin", "rom", "vin", "wine",
-        "snack", "chips", "nødder", "tilbehør", "renser", "brush",
-        "børste", "tap", "pumpe", "slange", "pant", "ølglas",
-        "chokolade", "chocolate", "fustage", "fadøl", "keg", "anker",
-        # Bundles / smagekasser (ikke enkeltøl)
-        "discovery box", "discoverybox", "smagekasse", "smagskasse",
-        "tasting box", "gift box", "bundle",
-    ]
 
-    for page, products in shopify_pages("https://brygshoppen.dk", "Brygshoppen", HEADERS):
-        for product in products:
-            name = product.get("title")
-            if not name:
-                continue
-
-            if any(kw in name.lower() for kw in skip_keywords):
-                continue
-
-            product_type = product.get("product_type", "")
-            if product_type not in allowed_types:
-                continue
-
-            variants = product.get("variants", [])
-            if not variants:
-                continue
-
-            variant = variants[0]
-
-            if not variant.get("available"):
-                continue
-
-            try:
-                price = float(variant.get("price"))
-            except:
-                continue
-
-            old_price = variant.get("compare_at_price")
-            if old_price:
-                old_price = float(old_price)
-
-            discount = None
-            if old_price and old_price > price:
-                discount = round((old_price - price) / old_price * 100, 1)
-
-            handle = product.get("handle")
-            product_url = f"https://brygshoppen.dk/products/{handle}"
-
-            image = None
-            if product.get("image") and product["image"]:
-                image = product["image"].get("src")
-            elif product.get("images") and len(product["images"]) > 0:
-                image = product["images"][0].get("src")
-
-            body_html = product.get("body_html", "")
-
-            # Bryggeri: prøv titel først, ellers vendor — kun hvis vendor
-            # rent faktisk ligner et bryggeri, ikke bare shop-navnet selv.
-            brewery = None
-            if ' - ' in name:
-                _candidate = name.split(' - ')[0].strip()
-                if len(_candidate) > 2:
-                    brewery = _candidate
-            if not brewery:
-                _vendor = product.get("vendor") or None
-                if is_valid_brewery(_vendor):
-                    brewery = _vendor
-
+def _product_details(title, brewery, product_type):
+    volume = None
+    match = re.search(r"(\d+(?:[.,]\d+)?)\s*(cl|ml|l)\b", title, re.IGNORECASE)
+    if match:
+        volume = float(match.group(1).replace(",", "."))
+        unit = match.group(2).casefold()
+        if unit == "l":
+            volume *= 100
+        elif unit == "ml":
+            volume /= 10
+        if volume > 75:
             volume = None
-            volume_match = re.search(r"(\d+(?:[.,]\d+)?)\s*(cl|ml|l)\b", name.lower())
-            if volume_match:
-                val = float(volume_match.group(1).replace(",", "."))
-                unit = volume_match.group(2)
-                if unit == "l":
-                    val = val * 100
-                elif unit == "ml":
-                    val = val / 10
-                if val > 75:
-                    continue
-                volume = val
-            else:
-                if "33cl" in name.lower():
-                    volume = 33
-                elif "44cl" in name.lower():
-                    volume = 44
-                elif "50cl" in name.lower():
-                    volume = 50
 
-            abv = None
-            match = re.search(r"(\d+(?:[.,]\d+)?)\s*%", name)
-            if match:
-                abv = float(match.group(1).replace(",", "."))
+    abv_match = re.search(r"(\d+(?:[.,]\d+)?)\s*%", title)
+    abv = float(abv_match.group(1).replace(",", ".")) if abv_match else None
 
-            item = {
-                "name": name,
-                "price": price,
-                "old_price": old_price,
-                "discount_pct": discount,
-                "url": product_url,
-                "shop_name": "Brygshoppen",
-                "volume_cl": volume,
-                "abv": abv,
-                "image": image,
-                "type": detect_type(name) or (product_type if product_type else None),
-                "brewery": brewery,
-                "category": "øl",
-                "description": clean_description(body_html),
-            }
+    brewery = (brewery or "").strip() or None
+    if brewery and not is_valid_brewery(brewery):
+        brewery = None
+    if not brewery and " - " in title:
+        candidate = title.split(" - ", 1)[0].strip()
+        if is_valid_brewery(candidate):
+            brewery = candidate
 
-            items.append(item)
+    product_type = (product_type or "").strip() or detect_type(title)
+    return volume, abv, brewery, product_type
 
-        print(f"📦 Brygshoppen side {page}: {len(products)} produkter hentet")
+
+def scrape_brygshoppen():
+    """Fetch today's CSV once and keep the cheapest available date variant per beer."""
+    response = requests.get(FEED_URL, headers=FEED_HEADERS, timeout=(10, 60))
+    response.raise_for_status()
+
+    text = response.content.decode("utf-8-sig")
+    reader = csv.DictReader(io.StringIO(text))
+    columns = {column.strip() for column in (reader.fieldnames or []) if column}
+    missing = REQUIRED_COLUMNS - columns
+    if missing:
+        raise ValueError(f"Brygshoppen-feed mangler kolonner: {', '.join(sorted(missing))}")
+
+    # The feed has one row per dated variant. Keep the cheapest available
+    # variant for each beer so the price and direct variant URL stay together.
+    cheapest_by_beer = {}
+    rows_seen = 0
+    for row in reader:
+        rows_seen += 1
+        title = (row.get("title") or "").strip()
+        if not title or not _in_stock(row.get("availability")):
+            continue
+        if (row.get("currency") or "").strip().upper() != "DKK":
+            continue
+
+        price = _number(row.get("price"))
+        if price is None or price <= 5:
+            continue
+
+        regular_price = _number(row.get("regular_price"))
+        old_price = regular_price if regular_price and regular_price > price else None
+        discount = round((old_price - price) / old_price * 100, 1) if old_price else None
+
+        volume, abv, brewery, product_type = _product_details(
+            title, row.get("brewery"), row.get("type")
+        )
+        item = {
+            "name": title,
+            "price": price,
+            "old_price": old_price,
+            "discount_pct": discount,
+            "url": (row.get("link") or "").strip(),
+            "shop_name": SHOP_NAME,
+            "volume_cl": volume,
+            "abv": abv,
+            "image": (row.get("image") or "").strip() or None,
+            "type": product_type,
+            "brewery": brewery,
+            "category": "øl",
+            "description": None,
+        }
+        key = (title.casefold(), (brewery or "").casefold(), volume, abv)
+        current = cheapest_by_beer.get(key)
+        if current is None or price < current["price"]:
+            cheapest_by_beer[key] = item
+
+    items = list(cheapest_by_beer.values())
+    print(f"📦 Brygshoppen-feed: {rows_seen} varianter læst, {len(items)} øl på lager")
     return items
 
 
 if __name__ == "__main__":
     items = scrape_brygshoppen()
-    print(f"\n✅ Total: {len(items)} items")
-    with_desc = sum(1 for it in items if it.get("description"))
-    print(f"Med beskrivelse: {with_desc}/{len(items)}")
-    shown = 0
-    for it in items:
-        if it.get("description") and shown < 3:
-            print(f"\n  📖 {it['name'][:60]}")
-            print(f"     {it['description'][:200]}")
-            shown += 1
+    print(f"✅ Total: {len(items)} øl")
