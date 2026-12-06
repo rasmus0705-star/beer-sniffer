@@ -713,6 +713,76 @@ def simulate_shopify_429(names):
     print("✅ Simulering: vellykkede resultater opdaterede alle Shopify-cachefiler.")
 
 
+def _push_scrape_commit():
+    """Push this scrape, reconciling a concurrent generated-data push safely."""
+    first_push = subprocess.run(["git", "push"], capture_output=True, text=True)
+    if first_push.returncode == 0:
+        return
+
+    print("\nGitHub blev opdateret under scrapingen; henter seneste master og proever igen...")
+    fetch = subprocess.run(["git", "fetch", "origin"], capture_output=True, text=True)
+    if fetch.returncode != 0:
+        detail = fetch.stderr.strip() or fetch.stdout.strip()
+        raise RuntimeError(f"Git fetch fejlede efter afvist push: {detail}")
+
+    already_pushed = subprocess.run(
+        ["git", "merge-base", "--is-ancestor", "HEAD", "origin/master"]
+    )
+    if already_pushed.returncode == 0:
+        print("Committen ligger allerede paa GitHub.")
+        return
+
+    remote_is_ancestor = subprocess.run(
+        ["git", "merge-base", "--is-ancestor", "origin/master", "HEAD"]
+    )
+    if remote_is_ancestor.returncode == 0:
+        retry = subprocess.run(["git", "push"], capture_output=True, text=True)
+        if retry.returncode == 0:
+            return
+        detail = retry.stderr.strip() or retry.stdout.strip()
+        raise RuntimeError(f"Git push fejlede igen: {detail}")
+
+    base = subprocess.run(
+        ["git", "merge-base", "HEAD", "origin/master"],
+        capture_output=True, text=True, check=True,
+    ).stdout.strip()
+    incoming = subprocess.run(
+        ["git", "diff", "--name-only", f"{base}..origin/master"],
+        capture_output=True, text=True, check=True,
+    ).stdout.splitlines()
+    generated_files = {
+        "data.json", "price_history.json", "fejlliste.xlsx", "index.html",
+        "prisfald.html", "sitemap.xml", "manifest.webmanifest", "sw.js",
+        "icon-192.png", "icon-512.png", "icon-maskable-512.png",
+        "apple-touch-icon.png", "logo-hero.png", "theme.css", "theme.js",
+    }
+    unexpected = [
+        path for path in incoming
+        if path not in generated_files
+        and not path.startswith(("ol/", "bryggeri/", "fonts/"))
+    ]
+    if unexpected:
+        raise RuntimeError(
+            "GitHub har ogsaa kodeaendringer; ingen automatisk sammenfoejning "
+            "blev foretaget. Hent og gennemgaa disse foerst: "
+            + ", ".join(unexpected[:10])
+        )
+
+    merge = subprocess.run(
+        ["git", "merge", "-s", "ours", "--no-edit", "-m",
+         "Reconcile concurrent BeerSniffer scrape", "origin/master"],
+        capture_output=True, text=True,
+    )
+    if merge.returncode != 0:
+        detail = merge.stderr.strip() or merge.stdout.strip()
+        raise RuntimeError(f"Kunne ikke sammenfoeje scrape-commits: {detail}")
+
+    retry = subprocess.run(["git", "push"], capture_output=True, text=True)
+    if retry.returncode != 0:
+        detail = retry.stderr.strip() or retry.stdout.strip()
+        raise RuntimeError(f"Git push fejlede efter sammenfoejning: {detail}")
+
+
 def main():
     simulation_arg = next((arg for arg in sys.argv if arg.startswith("--simuler-429=")), None)
     if simulation_arg is None and "--simuler-429" in sys.argv:
@@ -938,7 +1008,7 @@ def main():
         subprocess.run(["git", "add", *_extra])
     result = subprocess.run(["git", "commit", "-m", f"Daglig opdatering {datetime.now().strftime('%Y-%m-%d')}"], capture_output=True, text=True)
     if result.returncode == 0:
-        subprocess.run(["git", "push"], check=True)
+        _push_scrape_commit()
         print("✅ Pushet til GitHub")
     else:
         print("ℹ️ Ingen ændringer at committe")

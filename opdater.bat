@@ -14,6 +14,17 @@ if errorlevel 1 (
     pause
     exit /b 1
 )
+REM ---- Hent GitHub foer scraping, saa push ikke fejler pga. en gammel kopi ----
+echo [0/5] Synkroniserer med GitHub foer scraping...
+git fetch origin
+if errorlevel 1 goto :git_sync_error
+git merge-base --is-ancestor origin/master HEAD
+if errorlevel 1 (
+    git merge --ff-only origin/master
+    if errorlevel 1 goto :git_sync_error
+)
+echo    OK - lokal master er up-to-date.
+echo.
 REM ---- Tjek om fejlliste.xlsx er laast (Excel aaben) ----
 echo [0/4] Tjekker om fejlliste.xlsx er aaben i Excel...
 python -c "open('fejlliste.xlsx','a').close()" 2>nul
@@ -85,3 +96,14 @@ echo  FAERDIG! beersniffer.dk opdateres om 1-2 minutter.
 echo ============================================================
 echo.
 pause
+goto :eof
+
+:git_sync_error
+echo.
+echo ============================================================
+echo  STOP: GitHub har aendringer, som ikke kan flettes automatisk.
+echo  Scrapingen er ikke startet. Synkroniser master og proev igen.
+echo ============================================================
+echo.
+pause
+exit /b 1
