@@ -1433,6 +1433,7 @@ function fmtKr(v){var n=Number(v)||0;return Math.abs(n-Math.round(n))<0.005?Math
             <p class="brand-tagline">Snus dig frem til de bedste <strong>øltilbud</strong> i Danmark</p>
             <p class="brand-sub">Prissammenligning på tværs af <strong id="brand-shop-count">8</strong> danske ølbutikker</p>
             <div class="header-updated" id="header-updated"></div>
+            <div class="brand-sub" id="shop-price-status" role="status" hidden></div>
         </div>
     </div>
 </header>
@@ -2545,6 +2546,11 @@ function fmtKr(v){var n=Number(v)||0;return Math.abs(n-Math.round(n))<0.005?Math
                 const d=new Date(raw.updated_at), opts={day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'};
                 document.getElementById('header-updated').innerHTML=`<strong>Sidst opdateret</strong><br>${d.toLocaleDateString('da-DK',opts)}`;
             }
+
+            const priceStatus = document.getElementById('shop-price-status');
+            const unavailableShops = Array.isArray(stats.unavailable_shops) ? stats.unavailable_shops : [];
+            priceStatus.textContent = unavailableShops.length ? 'Midlertidigt uden prisdata fra ' + unavailableShops.join(', ') + '.' : '';
+            priceStatus.hidden = !unavailableShops.length;
 
             const shopList = document.getElementById('shop-list');
             shopList.innerHTML = (stats.shop_names||[]).map(sh => `<div class="sidebar-checkbox" data-shop="${escapeHtml(sh)}" role="checkbox" aria-checked="false" tabindex="0"><span class="cb"></span> ${escapeHtml(sh)}</div>`).join('');

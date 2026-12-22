@@ -22,6 +22,7 @@ HEADERS = {
 }
 
 BASE_URL = "https://ol2go.dk/wp-json/wc/store/v1/products"
+PAGE_SIZE = 100
 
 # Kategorier der IKKE er øl
 SKIP_CATEGORIES = {
@@ -157,17 +158,17 @@ def scrape_ol2go():
     print("🍺 Henter øl fra ØL2GO (WooCommerce)...")
 
     while True:
-        url = f"{BASE_URL}?per_page=100&page={page}"
+        url = f"{BASE_URL}?per_page={PAGE_SIZE}&page={page}"
         try:
             r = requests.get(url, headers=HEADERS, timeout=30)
             if r.status_code != 200:
-                print(f"  ⚠️ Side {page}: HTTP {r.status_code}")
-                break
+                raise RuntimeError(f"Side {page}: HTTP {r.status_code}")
             products = r.json()
-        except Exception as e:
-            print(f"  ❌ Fejl på side {page}: {e}")
-            break
+        except (requests.RequestException, ValueError) as exc:
+            raise RuntimeError(f"Side {page}: kunne ikke hente produktdata ({type(exc).__name__})") from exc
 
+        if not isinstance(products, list):
+            raise RuntimeError(f"Side {page}: produktsvaret er ikke en liste")
         if not products:
             break
 
@@ -250,6 +251,9 @@ def scrape_ol2go():
             })
 
         print(f"  📦 Side {page}: {len(products)} produkter")
+        total_pages = r.headers.get("X-WP-TotalPages", "")
+        if len(products) < PAGE_SIZE or (total_pages.isdecimal() and page >= int(total_pages)):
+            break
         page += 1
 
     print(f"✅ {len(items)} øl hentet fra ØL2GO")

@@ -31,6 +31,7 @@ diag_*.py
 test_*.py
 !tests/test_local_build_session.py
 !tests/test_shopify_resilience.py
+!tests/test_shop_outage.py
 verify_*.py
 tjek_*.py
 inspect_*.py

@@ -53,6 +53,7 @@ from app.services.matching import (
 # BEER-VÆRKTØJ: spærre mod store fald (start)
 COUNTS_FILE = "scrape_counts.json"
 FALD_GRAENSE = 0.20      # stop, hvis en butik er faldet mere end 20 % siden sidste godkendte kørsel
+OPTIONAL_LIVE_SHOPS = frozenset({"ØL2GO"})
 FALD_MIN_FOER = 30       # kun butikker, der havde mindst så mange varer sidst
 
 
@@ -224,11 +225,12 @@ def run_all_scrapers(*, scrapers_override=None, shopify_names_override=None,
     return all_items, results, fallback_info, errors
 
 
-def build_beer_list_from_db(db):
+def build_beer_list_from_db(db, *, unavailable_shops=()):
     """
     Genopbygger den grupperede ølliste fra databasen.
     Samme logik som beers.py /beers endpoint.
     """
+    excluded_shops = DISABLED_SHOPS.union(unavailable_shops)
     beers = db.query(Beer).options(joinedload(Beer.prices)).all()
     beers = sorted(beers, key=lambda b: len(b.prices or []), reverse=True)
 
@@ -236,7 +238,7 @@ def build_beer_list_from_db(db):
     counter = 0
 
     for beer in beers:
-        beer_prices = [p for p in beer.prices if p.shop_name not in DISABLED_SHOPS]
+        beer_prices = [p for p in beer.prices if p.shop_name not in excluded_shops]
         if not beer_prices:
             continue
 
@@ -783,6 +785,29 @@ def _push_scrape_commit():
         raise RuntimeError(f"Git push fejlede efter sammenfoejning: {detail}")
 
 
+def unavailable_product_pages(beer_list, unavailable_shops, snapshot_path="data.json"):
+    """Hold tidligere offentlige links i live uden at vise en gammel pris."""
+    try:
+        with open(snapshot_path, encoding="utf-8") as file:
+            previous = json.load(file)
+    except (OSError, ValueError):
+        return []
+
+    live_slugs = {beer["slug"] for beer in beer_list if beer.get("slug")}
+    pages = {}
+    for beer in previous.get("unavailable_products", []):
+        slug = beer.get("slug")
+        if slug and slug not in live_slugs:
+            pages[slug] = beer
+    for beer in previous.get("beers", []):
+        slug = beer.get("slug")
+        if not slug or slug in live_slugs:
+            continue
+        if any(price["shop_name"] in unavailable_shops for price in beer.get("prices", [])):
+            pages[slug] = {"slug": slug, "name": beer["name"]}
+    return list(pages.values())
+
+
 def main():
     simulation_arg = next((arg for arg in sys.argv if arg.startswith("--simuler-429=")), None)
     if simulation_arg is None and "--simuler-429" in sys.argv:
@@ -820,17 +845,20 @@ def main():
 
     if not items:
         print("\n❌ Ingen items hentet — afbryder")
-        return
-
-    # Stop før ingest/push hvis en kilde mangler både live data og en frisk cache.
-    _mangler = [s for s, c in results.items() if not isinstance(c, int) or c == 0]
-    if _mangler:
-        print(f"\n❌ STOP: ingen produkter fra {', '.join(_mangler)}.")
-        print("   Intet er gemt eller pushet. Manglende butikker har ingen gyldig cache under 14 dage.")
         sys.exit(1)
 
-    # BEER-VÆRKTØJ: stop før ingest og push, hvis en butik er faldet kraftigt (fx blokeret midt i en hentning)
-    _fald = _find_fald(results, _indlaes_tal())
+    unavailable_shops = {shop for shop, count in results.items() if not isinstance(count, int) or count <= 0}
+    required_missing = unavailable_shops - OPTIONAL_LIVE_SHOPS
+    if required_missing:
+        print(f"\n❌ STOP: ingen produkter fra {', '.join(sorted(required_missing))}.")
+        print("   Intet er gemt eller pushet. De manglende butikker har ingen gyldig reserve.")
+        sys.exit(1)
+    if unavailable_shops:
+        print(f"\n⚠️ Udgiver uden aktuelle priser fra {', '.join(sorted(unavailable_shops))}.")
+
+    # Faldkontrollen skal fortsat beskytte alle kilder, som leverede et resultat.
+    available_counts = {shop: count for shop, count in results.items() if shop not in unavailable_shops}
+    _fald = _find_fald(available_counts, _indlaes_tal())
     if _fald and "--tillad-fald" not in sys.argv:
         print("\n❌ STOP: store fald siden sidste kørsel:")
         for _s, _a, _b in _fald:
@@ -880,7 +908,7 @@ def main():
 
         print(f"\n🔗 Bygger grupperet ølliste...")
         _t = time.time()
-        beer_list = build_beer_list_from_db(db)
+        beer_list = build_beer_list_from_db(db, unavailable_shops=unavailable_shops)
         print(f"   ⏱ gruppering: {time.time() - _t:.1f}s")
 
         # Cached shop prices remain visible but are explicitly marked stale.
@@ -941,9 +969,13 @@ def main():
             "types": types,
             "cheapest": round(cheapest, 0),
             "stale_shops": sorted(fallback_info),
+            "unavailable_shops": sorted(unavailable_shops),
         },
         "beers": beer_list,
     }
+
+    if unavailable_shops:
+        output["unavailable_products"] = unavailable_product_pages(beer_list, unavailable_shops)
 
     # 6. Skriv til data.json
     with open("data.json", "w", encoding="utf-8") as f:

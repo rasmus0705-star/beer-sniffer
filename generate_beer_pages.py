@@ -405,6 +405,18 @@ document.addEventListener('keydown', e => {{ if (e.key === 'Escape') closeLightb
 </html>"""
 
 
+def render_unavailable_page(name):
+    title = escape(clean_name(name))
+    return f"""<!doctype html>
+<html lang="da"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{title} | BeerSniffer</title>
+</head><body style="max-width:42rem;margin:3rem auto;padding:0 1rem;font:1rem/1.5 system-ui">
+<main><h1>{title}</h1><p>Der er ingen aktuelle priser på dette øl.</p>
+<p><a href="/">Se de aktuelle priser på BeerSniffer</a></p></main>
+</body></html>"""
+
+
 def main():
     all_mode = "--all" in sys.argv
     limit = 10
@@ -462,6 +474,18 @@ def main():
         with open(path, "w", encoding="utf-8") as f:
             f.write(html)
         written.append(path)
+
+    if all_mode:
+        for beer in data.get("unavailable_products", []):
+            slug = beer.get("slug", "")
+            if not slug or slug in {".", ".."} or any(char in slug for char in "/\\:"):
+                continue
+            page_dir = os.path.join(OUTPUT_DIR, slug)
+            os.makedirs(page_dir, exist_ok=True)
+            path = os.path.join(page_dir, "index.html")
+            with open(path, "w", encoding="utf-8") as file:
+                file.write(render_unavailable_page(beer["name"]))
+            written.append(path)
 
     print(f"\n✅ Skrev {len(written)} sider til {OUTPUT_DIR}/")
     for p in written[:10]:
