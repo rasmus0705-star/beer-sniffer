@@ -2,7 +2,7 @@
 // - Shell (forside, logo, fonts): network-first for HTML, cache-first for statiske filer
 // - data.json?v=<version>: cache-first (URL'en ændrer sig ved hver build, så den er altid frisk)
 // Bump CACHE hvis du ændrer strategi.
-const CACHE = 'bs-v1';
+const CACHE = 'bs-v2';
 const SHELL = ['/', '/logo.png', '/logo-hero.png', '/fonts/bebas-neue-latin-400-normal.woff2', '/fonts/dm-sans-latin-wght-normal.woff2'];
 
 self.addEventListener('install', e => {

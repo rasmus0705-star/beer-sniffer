@@ -1,7 +1,4 @@
-import json
 import os
-from pathlib import Path
-import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
@@ -15,6 +12,7 @@ from app.database import Base
 from app.models import Beer, Price
 from app.scrapers.ol2go import scrape_ol2go
 from generate_beer_pages import render_unavailable_page
+from shops import discover_shops
 
 
 class ShopOutageTests(unittest.TestCase):
@@ -26,13 +24,14 @@ class ShopOutageTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, r"Side 2: HTTP 454"):
                 scrape_ol2go()
 
-    def test_fresh_results_exclude_unavailable_shop_without_losing_its_db_prices(self):
+    def test_fresh_results_exclude_disabled_shop_without_losing_its_db_prices(self):
         engine = create_engine("sqlite:///:memory:")
         Base.metadata.create_all(engine)
         try:
             with Session(engine) as db:
                 db.add_all([
-                    Beer(id=1, name="Sample IPA", normalized_name="sample ipa", slug="sample-ipa"),
+                    Beer(id=1, name="Sample IPA", normalized_name="sample ipa", slug="sample-ipa",
+                         image="https://ol2go.dk/wp-content/test.jpg"),
                     Beer(id=2, name="Only Porter", normalized_name="only porter", slug="only-porter"),
                 ])
                 db.add_all([
@@ -45,26 +44,22 @@ class ShopOutageTests(unittest.TestCase):
                 ])
                 db.commit()
 
-                beers = build_data.build_beer_list_from_db(db, unavailable_shops={"ØL2GO"})
+                beers = build_data.build_beer_list_from_db(db)
                 self.assertEqual(len(beers), 1)
                 self.assertEqual(beers[0]["cheapest_price"], 25)
                 self.assertEqual(beers[0]["max_discount_pct"], 0)
                 self.assertEqual(beers[0]["shop"], "Beer Me")
+                self.assertIsNone(beers[0]["image"])
                 self.assertEqual(db.query(Price).count(), 3)
-                with tempfile.TemporaryDirectory() as temp:
-                    snapshot = Path(temp, "data.json")
-                    snapshot.write_text(json.dumps({"beers": [
-                        {"slug": "sample-ipa", "name": "Sample IPA", "prices": [{"shop_name": "ØL2GO"}]},
-                        {"slug": "only-porter", "name": "Only Porter", "prices": [{"shop_name": "ØL2GO"}]},
-                    ]}), encoding="utf-8")
-                    pages = build_data.unavailable_product_pages(beers, {"ØL2GO"}, snapshot)
-                self.assertEqual(pages, [{"slug": "only-porter", "name": "Only Porter"}])
-                page = render_unavailable_page(pages[0]["name"])
-                self.assertIn("ingen aktuelle priser", page)
-                self.assertNotIn("ol2go.dk", page)
-                self.assertNotIn("AggregateOffer", page)
         finally:
             engine.dispose()
+
+    def test_removed_shop_is_not_scraped_and_old_pages_display_no_offers(self):
+        self.assertNotIn("ØL2GO", {shop["name"] for shop in discover_shops()})
+        page = render_unavailable_page("Only Porter")
+        self.assertIn("ingen aktuelle priser", page)
+        self.assertNotIn("ol2go.dk", page)
+        self.assertNotIn("AggregateOffer", page)
 
     def test_missing_required_shop_still_aborts_before_ingest(self):
         result = ([{"name": "Sample"}], {"Beer Me": 1, "Brygshoppen": 0}, {}, {})

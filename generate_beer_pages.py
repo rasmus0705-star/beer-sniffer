@@ -475,18 +475,6 @@ def main():
             f.write(html)
         written.append(path)
 
-    if all_mode:
-        for beer in data.get("unavailable_products", []):
-            slug = beer.get("slug", "")
-            if not slug or slug in {".", ".."} or any(char in slug for char in "/\\:"):
-                continue
-            page_dir = os.path.join(OUTPUT_DIR, slug)
-            os.makedirs(page_dir, exist_ok=True)
-            path = os.path.join(page_dir, "index.html")
-            with open(path, "w", encoding="utf-8") as file:
-                file.write(render_unavailable_page(beer["name"]))
-            written.append(path)
-
     print(f"\n✅ Skrev {len(written)} sider til {OUTPUT_DIR}/")
     for p in written[:10]:
         print(f"   {p}")

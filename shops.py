@@ -13,6 +13,7 @@ Nye scrapers opdages automatisk — ingen redigering af denne fil nødvendig.
 import ast
 import importlib
 import os
+from urllib.parse import urlsplit
 
 DISABLED_SHOPS = {
     "A Good Case",
@@ -20,7 +21,20 @@ DISABLED_SHOPS = {
     "Beershoppen",
     "Drikbeer",
     "Øltanken",
+    "ØL2GO",
 }
+
+
+DISABLED_SHOP_IMAGE_HOSTS = {"ol2go.dk", "www.ol2go.dk"}
+
+
+def public_product_image(image):
+    """Undgå at vise billeder hentet direkte fra en udeladt butik."""
+    try:
+        host = urlsplit(image or "").hostname
+    except ValueError:
+        return image
+    return None if host in DISABLED_SHOP_IMAGE_HOSTS else image
 
 
 def discover_shops(scraper_dir=None):
